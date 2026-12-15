@@ -5,10 +5,13 @@ from __future__ import annotations
 import os
 import time
 import uuid
-from typing import Callable
+from decimal import Decimal
+from typing import Any, Callable, Mapping
 
+from .config import Config, load_config
 from .errors import HoldClosed, NotEnoughCredits
 from .holds import Hold
+from .pricing import Price, price_tokens, rough_tokens
 from .store import Entry, Store
 
 DEFAULT_PLAN = "free"
@@ -18,6 +21,12 @@ def _check_user(user: str) -> str:
     if not isinstance(user, str) or not user.strip():
         raise ValueError("user must be a non-empty string, such as your user's id")
     return user
+
+
+def _split_price(credits: int | Price) -> tuple[int, Decimal | None]:
+    if isinstance(credits, Price):
+        return credits.credits, credits.cost_usd
+    return credits, None
 
 
 def _check_credits(credits: int, *, allow_zero: bool = False) -> int:
@@ -41,9 +50,11 @@ class Ficha:
     def __init__(
         self,
         db: str | os.PathLike[str] = "ficha.db",
+        config: str | os.PathLike[str] | Mapping[str, Any] | Config | None = None,
         *,
         clock: Callable[[], float] = time.time,
     ) -> None:
+        self.config = load_config(config)
         self.store = Store(db)
         self.clock = clock
 
@@ -100,7 +111,7 @@ class Ficha:
     def charge(
         self,
         user: str,
-        credits: int,
+        credits: int | Price,
         *,
         feature: str | None = None,
         key: str | None = None,
@@ -108,10 +119,12 @@ class Ficha:
     ) -> int:
         """Take credits from a user in one step and return the new balance.
 
+        ``credits`` can be a number or a :class:`Price` from :meth:`price`.
         Raises :class:`NotEnoughCredits` and takes nothing when the user cannot
         pay. With ``key``, a repeated call is ignored.
         """
         _check_user(user)
+        credits, cost_usd = _split_price(credits)
         _check_credits(credits)
         now = self.clock()
         with self.store.tx() as conn:
@@ -132,16 +145,46 @@ class Ficha:
                 now=now,
                 feature=feature,
                 key=key,
+                cost_usd=None if cost_usd is None else str(cost_usd),
                 note=note,
             )
             return available - credits
+
+    # Pricing
+
+    def price(
+        self,
+        model: str,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_input_tokens: int = 0,
+    ) -> Price:
+        """Credits to charge for a call, from the token counts your provider returns."""
+        return price_tokens(
+            self.config,
+            model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+        )
+
+    def estimate(self, model: str, prompt: str | int, max_output_tokens: int) -> Price:
+        """Worst-case price of a call, to size a hold before you make it.
+
+        ``prompt`` is the prompt text (tokens are estimated) or a token count.
+        """
+        input_tokens = rough_tokens(prompt) if isinstance(prompt, str) else prompt
+        return self.price(
+            model, input_tokens=input_tokens, output_tokens=max_output_tokens
+        )
 
     # Holds
 
     def hold(
         self,
         user: str,
-        credits: int,
+        credits: int | Price,
         *,
         feature: str | None = None,
         ttl: float = 600,
@@ -153,6 +196,7 @@ class Ficha:
         seconds, so a crashed worker does not lock a user's credits forever.
         """
         _check_user(user)
+        credits, _ = _split_price(credits)
         _check_credits(credits)
         if ttl <= 0:
             raise ValueError("ttl must be greater than zero")
@@ -171,7 +215,9 @@ class Ficha:
             )
         return Hold(self, hold_id, user, credits, feature)
 
-    def _settle_hold(self, hold: Hold, wanted: int) -> tuple[int, int]:
+    def _settle_hold(
+        self, hold: Hold, wanted: int, cost_usd: Decimal | None
+    ) -> tuple[int, int]:
         now = self.clock()
         with self.store.tx() as conn:
             self.store.expire_holds(conn, hold.user, now)
@@ -195,6 +241,7 @@ class Ficha:
                     feature=hold.feature,
                     ref=hold.id,
                     key=f"hold:{hold.id}",
+                    cost_usd=None if cost_usd is None else str(cost_usd),
                 )
             conn.execute(
                 "UPDATE holds SET status = 'settled', charged = ?, overage = ? WHERE id = ?",

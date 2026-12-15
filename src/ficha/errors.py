@@ -25,3 +25,7 @@ class NotEnoughCredits(FichaError):
 
 class HoldClosed(FichaError):
     """The hold was already settled or released."""
+
+
+class UnknownModel(FichaError):
+    """No price is configured for that model."""
