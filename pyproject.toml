@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ficha"
-version = "0.1.0"
+version = "0.1.1"
 description = "Charge your users for AI usage: credits, plans, limits and Latin American payments, in one SQLite file."
 readme = "README.md"
 requires-python = ">=3.10"
