@@ -12,10 +12,12 @@ from .base import (
     Provider,
 )
 from .fake import FakeProvider
+from .flow import FlowProvider
 from .mercadopago import MercadoPagoProvider
 
 _REGISTRY: dict[str, type[Provider]] = {
     FakeProvider.name: FakeProvider,
+    FlowProvider.name: FlowProvider,
     MercadoPagoProvider.name: MercadoPagoProvider,
 }
 
@@ -44,6 +46,7 @@ __all__ = [
     "CheckoutRequest",
     "CheckoutSession",
     "FakeProvider",
+    "FlowProvider",
     "HttpFn",
     "MercadoPagoProvider",
     "Order",
