@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import time
 import uuid
 from decimal import Decimal
 from typing import Any, Callable, Mapping
 
 from .config import Config, load_config
-from .errors import HoldClosed, NotEnoughCredits
+from .errors import (
+    ConfigError,
+    HoldClosed,
+    NotEnoughCredits,
+    RateLimited,
+    RequestTooLarge,
+)
 from .holds import Hold
 from .pricing import Price, price_tokens, rough_tokens
 from .store import Entry, Store
-
-DEFAULT_PLAN = "free"
 
 
 def _check_user(user: str) -> str:
@@ -67,6 +72,83 @@ class Ficha:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+    # Plans and limits
+
+    def set_plan(self, user: str, plan: str) -> None:
+        """Move a user to another plan, such as after they pay for "pro"."""
+        _check_user(user)
+        if plan not in self.config.plans and plan != self.config.default_plan:
+            known = ", ".join(sorted(self.config.plans)) or "none"
+            raise ConfigError(f"no plan named {plan!r} (configured: {known})")
+        now = self.clock()
+        with self.store.tx() as conn:
+            self.store.ensure_user(conn, user, self.config.default_plan, now)
+            conn.execute("UPDATE users SET plan = ? WHERE id = ?", (plan, user))
+
+    def plan_of(self, user: str) -> str:
+        """The name of the user's plan."""
+        _check_user(user)
+        row = self.store.read().execute(
+            "SELECT plan FROM users WHERE id = ?", (user,)
+        ).fetchone()
+        return self.config.default_plan if row is None else row["plan"]
+
+    def remaining(self, user: str, feature: str) -> dict[str, int]:
+        """Requests left in each limit window for ``feature``, e.g. ``{"minute": 4}``."""
+        _check_user(user)
+        now = self.clock()
+        plan = self.config.plan(self.plan_of(user))
+        conn = self.store.read()
+        left = {}
+        for limit in plan.limits.get(feature, ()):
+            used, _ = self._used(conn, user, feature, limit.seconds, now)
+            left[limit.window] = max(0, limit.max_requests - used)
+        return left
+
+    def _prepare(self, conn: sqlite3.Connection, user: str, now: float) -> str:
+        plan = self.store.ensure_user(conn, user, self.config.default_plan, now)
+        self.store.expire_holds(conn, user, now)
+        return plan
+
+    @staticmethod
+    def _used(
+        conn: sqlite3.Connection, user: str, feature: str, seconds: int, now: float
+    ) -> tuple[int, float | None]:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM usage "
+            "WHERE user_id = ? AND feature = ? AND created_at > ?",
+            (user, feature, now - seconds),
+        ).fetchone()
+        return int(row["n"]), row["oldest"]
+
+    def _enforce(
+        self,
+        conn: sqlite3.Connection,
+        user: str,
+        plan_name: str,
+        feature: str | None,
+        credits: int,
+        now: float,
+    ) -> None:
+        plan = self.config.plan(plan_name)
+        if plan.max_credits_per_request is not None and credits > plan.max_credits_per_request:
+            raise RequestTooLarge(user, credits, plan.max_credits_per_request)
+        if feature is None:
+            return
+        for limit in plan.limits.get(feature, ()):
+            used, oldest = self._used(conn, user, feature, limit.seconds, now)
+            if used >= limit.max_requests:
+                retry_after = (oldest or now) + limit.seconds - now
+                raise RateLimited(user, feature, limit.window, limit.max_requests, retry_after)
+        conn.execute(
+            "DELETE FROM usage WHERE user_id = ? AND feature = ? AND created_at <= ?",
+            (user, feature, now - 86400),
+        )
+        conn.execute(
+            "INSERT INTO usage (user_id, feature, created_at) VALUES (?, ?, ?)",
+            (user, feature, now),
+        )
+
     # Credits
 
     def grant(
@@ -86,7 +168,7 @@ class Ficha:
         _check_credits(credits)
         now = self.clock()
         with self.store.tx() as conn:
-            self.store.ensure_user(conn, user, DEFAULT_PLAN, now)
+            self._prepare(conn, user, now)
             self.store.add_entry(
                 conn, user=user, delta=credits, kind="grant", now=now, key=key, note=reason
             )
@@ -96,7 +178,7 @@ class Ficha:
         """Credits the user can spend right now (held credits are not counted)."""
         _check_user(user)
         with self.store.tx() as conn:
-            self.store.expire_holds(conn, user, self.clock())
+            self._prepare(conn, user, self.clock())
             return self.store.available(conn, user)
 
     def history(self, user: str, limit: int = 50) -> list[Entry]:
@@ -121,15 +203,15 @@ class Ficha:
 
         ``credits`` can be a number or a :class:`Price` from :meth:`price`.
         Raises :class:`NotEnoughCredits` and takes nothing when the user cannot
-        pay. With ``key``, a repeated call is ignored.
+        pay, and :class:`RateLimited` when ``feature`` is over a plan limit.
+        With ``key``, a repeated call is ignored.
         """
         _check_user(user)
         credits, cost_usd = _split_price(credits)
         _check_credits(credits)
         now = self.clock()
         with self.store.tx() as conn:
-            self.store.ensure_user(conn, user, DEFAULT_PLAN, now)
-            self.store.expire_holds(conn, user, now)
+            plan = self._prepare(conn, user, now)
             if key is not None and conn.execute(
                 "SELECT 1 FROM entries WHERE idem_key = ?", (key,)
             ).fetchone():
@@ -137,6 +219,7 @@ class Ficha:
             available = self.store.available(conn, user)
             if credits > available:
                 raise NotEnoughCredits(user, credits, available)
+            self._enforce(conn, user, plan, feature, credits, now)
             self.store.add_entry(
                 conn,
                 user=user,
@@ -191,7 +274,8 @@ class Ficha:
     ) -> Hold:
         """Set credits aside before a slow call, such as a request to an LLM.
 
-        Raises :class:`NotEnoughCredits` if the user cannot cover ``credits``.
+        Raises :class:`NotEnoughCredits` if the user cannot cover ``credits``,
+        and :class:`RateLimited` if ``feature`` is over a limit of their plan.
         A hold that is never settled or released stops counting after ``ttl``
         seconds, so a crashed worker does not lock a user's credits forever.
         """
@@ -203,11 +287,11 @@ class Ficha:
         now = self.clock()
         hold_id = uuid.uuid4().hex
         with self.store.tx() as conn:
-            self.store.ensure_user(conn, user, DEFAULT_PLAN, now)
-            self.store.expire_holds(conn, user, now)
+            plan = self._prepare(conn, user, now)
             available = self.store.available(conn, user)
             if credits > available:
                 raise NotEnoughCredits(user, credits, available)
+            self._enforce(conn, user, plan, feature, credits, now)
             conn.execute(
                 "INSERT INTO holds (id, user_id, amount, feature, status, created_at, "
                 "expires_at) VALUES (?, ?, ?, ?, 'open', ?, ?)",

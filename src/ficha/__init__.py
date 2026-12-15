@@ -7,6 +7,8 @@ from .errors import (
     FichaError,
     HoldClosed,
     NotEnoughCredits,
+    RateLimited,
+    RequestTooLarge,
     UnknownModel,
 )
 from .holds import Hold
@@ -25,6 +27,8 @@ __all__ = [
     "HoldClosed",
     "NotEnoughCredits",
     "Price",
+    "RateLimited",
+    "RequestTooLarge",
     "UnknownModel",
     "__version__",
     "load_config",
