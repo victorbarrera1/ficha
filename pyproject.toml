@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ficha"
+version = "0.1.0.dev0"
+description = "Charge your users for AI usage: credits, plans, limits and Latin American payments, in one SQLite file."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Víctor Barrera" }]
+keywords = ["billing", "credits", "llm", "ai", "mercadopago", "flow", "stripe", "usage-based-pricing"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial",
+    "Topic :: Software Development :: Libraries",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/victorbarrera1/ficha"
+Issues = "https://github.com/victorbarrera1/ficha/issues"
+Changelog = "https://github.com/victorbarrera1/ficha/blob/main/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ficha"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
