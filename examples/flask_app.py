@@ -1,6 +1,7 @@
 """ficha inside a Flask app.
 
-    pip install ficha flask
+    pip install git+https://github.com/victorbarrera1/ficha flask
+    ficha init                     # writes the ficha.toml this app reads
     flask --app examples/flask_app.py run
 """
 

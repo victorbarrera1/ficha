@@ -1,6 +1,7 @@
 """ficha inside a FastAPI app: charge per request and receive payment webhooks.
 
-    pip install ficha fastapi uvicorn
+    pip install git+https://github.com/victorbarrera1/ficha fastapi uvicorn
+    ficha init                     # writes the ficha.toml this app reads
     uvicorn examples.fastapi_app:app
 """
 
