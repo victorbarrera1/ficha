@@ -18,7 +18,7 @@ def summarize():
     try:
         billing.charge(user, 20, feature="summary")  # a flat price per summary
     except NotEnoughCredits:
-        abort(402)
+        return {"error": "out of credits"}, 402  # Flask's abort() has no 402
     return {"summary": "...", "credits_left": billing.balance(user)}
 
 
