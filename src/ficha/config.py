@@ -1,4 +1,4 @@
-"""Configuration: model prices and how many credits each dollar is worth.
+"""Configuration: model prices, plans and request limits.
 
 A configuration can come from a TOML file (Python 3.11+, or 3.10 with
 ``tomli`` installed), a JSON file or a plain ``dict``.
@@ -14,6 +14,27 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .errors import ConfigError
+
+WINDOWS = {"per_minute": 60, "per_hour": 3600, "per_day": 86400}
+
+
+@dataclass(frozen=True)
+class Limit:
+    """How many requests a feature allows in one time window."""
+
+    window: str
+    seconds: int
+    max_requests: int
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What a group of users gets: free credits each month and request limits."""
+
+    name: str
+    free_credits_monthly: int = 0
+    limits: Mapping[str, tuple[Limit, ...]] = field(default_factory=dict)
+    max_credits_per_request: int | None = None
 
 
 @dataclass(frozen=True)
@@ -32,13 +53,19 @@ class Config:
 
     mode: str = "test"
     default_currency: str = "USD"
+    default_plan: str = "free"
     credits_per_usd: Decimal = Decimal(100)
     markup: Decimal = Decimal(1)
     models: Mapping[str, ModelPrice] = field(default_factory=dict)
+    plans: Mapping[str, Plan] = field(default_factory=dict)
 
     @property
     def live(self) -> bool:
         return self.mode == "live"
+
+    def plan(self, name: str) -> Plan:
+        """The plan with that name, or an empty plan with no extras or limits."""
+        return self.plans.get(name) or Plan(name=name)
 
 
 def _decimal(value: Any, where: str) -> Decimal:
@@ -53,12 +80,52 @@ def _decimal(value: Any, where: str) -> Decimal:
     return result
 
 
+def _int(value: Any, where: str, *, minimum: int = 0) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ConfigError(f"{where} must be a whole number >= {minimum}, got {value!r}")
+    return value
+
+
 def _table(value: Any, where: str) -> Mapping[str, Any]:
     if value is None:
         return {}
     if not isinstance(value, Mapping):
         raise ConfigError(f"{where} must be a table")
     return value
+
+
+def _parse_plan(name: str, raw: Mapping[str, Any]) -> Plan:
+    where = f"plans.{name}"
+    limits: dict[str, tuple[Limit, ...]] = {}
+    for feature, rules in _table(raw.get("limits"), f"{where}.limits").items():
+        rules = _table(rules, f"{where}.limits.{feature}")
+        parsed = []
+        for window, max_requests in rules.items():
+            if window not in WINDOWS:
+                raise ConfigError(
+                    f"{where}.limits.{feature}.{window}: use per_minute, per_hour or per_day"
+                )
+            parsed.append(
+                Limit(
+                    window=window[len("per_"):],
+                    seconds=WINDOWS[window],
+                    max_requests=_int(
+                        max_requests, f"{where}.limits.{feature}.{window}", minimum=1
+                    ),
+                )
+            )
+        limits[feature] = tuple(parsed)
+    max_per_request = raw.get("max_credits_per_request")
+    return Plan(
+        name=name,
+        free_credits_monthly=_int(
+            raw.get("free_credits_monthly", 0), f"{where}.free_credits_monthly"
+        ),
+        limits=limits,
+        max_credits_per_request=None
+        if max_per_request is None
+        else _int(max_per_request, f"{where}.max_credits_per_request", minimum=1),
+    )
 
 
 def _parse_model(name: str, raw: Mapping[str, Any]) -> ModelPrice:
@@ -82,6 +149,7 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
     return Config(
         mode=mode,
         default_currency=str(raw.get("default_currency", "USD")).upper(),
+        default_plan=str(raw.get("default_plan", "free")),
         credits_per_usd=_decimal(
             pricing.get("credits_per_usd", 100), "pricing.credits_per_usd"
         ),
@@ -89,6 +157,10 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
         models={
             name: _parse_model(name, _table(value, f"models.{name}"))
             for name, value in _table(raw.get("models"), "models").items()
+        },
+        plans={
+            name: _parse_plan(name, _table(value, f"plans.{name}"))
+            for name, value in _table(raw.get("plans"), "plans").items()
         },
     )
 
