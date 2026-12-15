@@ -417,7 +417,10 @@ class Ficha:
                     f"provider {name!r} is for testing only and mode is 'live'"
                 )
             self._providers[name] = cls(
-                self.config.providers.get(name, {}), http=self._http, clock=self.clock
+                self.config.providers.get(name, {}),
+                http=self._http,
+                clock=self.clock,
+                live=self.config.live,
             )
         return self._providers[name]
 
