@@ -25,7 +25,7 @@ classifiers = [
     "Topic :: Office/Business :: Financial",
     "Topic :: Software Development :: Libraries",
 ]
-dependencies = []
+dependencies = ["tomli>=1.1; python_version < '3.11'"]
 
 [project.scripts]
 ficha = "ficha.cli:main"
