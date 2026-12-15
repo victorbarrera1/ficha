@@ -32,7 +32,8 @@ does not work where you live. ficha is the small version for a solo builder:
   without an account anywhere.
 
 It is a library first (`from ficha import Ficha`), with a `ficha` command and a small web
-server for webhooks. It only uses the Python standard library.
+server for webhooks. It only uses the Python standard library (plus `tomli` on
+Python 3.10, to read TOML).
 
 ## Install
 
