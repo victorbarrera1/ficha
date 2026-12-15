@@ -83,6 +83,8 @@ class Config:
     providers: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     default_provider: str | None = None
     public_url: str = "http://localhost:8000"
+    #: US dollars per unit of each currency, used only by reports.
+    usd_rates: Mapping[str, Decimal] = field(default_factory=dict)
 
     @property
     def live(self) -> bool:
@@ -196,6 +198,7 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
         raise ConfigError("mode must be 'test' or 'live'")
     pricing = _table(raw.get("pricing"), "pricing")
     server = _table(raw.get("server"), "server")
+    report = _table(raw.get("report"), "report")
     providers = {
         name: dict(_table(value, f"providers.{name}"))
         for name, value in _table(raw.get("providers"), "providers").items()
@@ -226,6 +229,10 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
         providers=providers,
         default_provider=None if default_provider is None else str(default_provider),
         public_url=str(server.get("public_url", "http://localhost:8000")).rstrip("/"),
+        usd_rates={
+            str(code).upper(): _decimal(rate, f"report.usd_rates.{code}")
+            for code, rate in _table(report.get("usd_rates"), "report.usd_rates").items()
+        },
     )
     for pack in config.packs.values():
         if pack.plan is not None and pack.plan not in config.plans:
