@@ -31,7 +31,7 @@ dependencies = ["tomli>=1.1; python_version < '3.11'"]
 ficha = "ficha.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+dev = ["pytest>=7", "ruff>=0.6"]
 
 [project.urls]
 Homepage = "https://github.com/victorbarrera1/ficha"
@@ -45,3 +45,10 @@ packages = ["src/ficha"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
