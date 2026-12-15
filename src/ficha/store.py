@@ -1,4 +1,4 @@
-"""SQLite storage for balances and credit history.
+"""SQLite storage for balances, credit history and holds.
 
 Everything lives in one file. Each change runs inside ``BEGIN IMMEDIATE`` so
 two processes (or threads) can never spend the same credit twice.
@@ -32,6 +32,18 @@ CREATE TABLE IF NOT EXISTS entries (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS entries_user ON entries (user_id, id);
+CREATE TABLE IF NOT EXISTS holds (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    feature TEXT,
+    status TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    charged INTEGER,
+    overage INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS holds_open ON holds (user_id, status);
 """
 
 
@@ -106,9 +118,27 @@ class Store:
         ).fetchone()
         return int(row["total"])
 
+    @staticmethod
+    def expire_holds(conn: sqlite3.Connection, user: str, now: float) -> None:
+        conn.execute(
+            "UPDATE holds SET status = 'expired' "
+            "WHERE user_id = ? AND status = 'open' AND expires_at <= ?",
+            (user, now),
+        )
+
+    @staticmethod
+    def held(conn: sqlite3.Connection, user: str) -> int:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) AS total FROM holds "
+            "WHERE user_id = ? AND status = 'open'",
+            (user,),
+        ).fetchone()
+        return int(row["total"])
+
     @classmethod
     def available(cls, conn: sqlite3.Connection, user: str) -> int:
-        return cls.ledger_balance(conn, user)
+        """Ledger balance minus the credits held by calls still running."""
+        return cls.ledger_balance(conn, user) - cls.held(conn, user)
 
     @staticmethod
     def add_entry(
