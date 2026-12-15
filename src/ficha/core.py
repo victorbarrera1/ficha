@@ -22,6 +22,7 @@ from .errors import (
 from .holds import Hold
 from .pricing import Price, price_tokens, rough_tokens
 from .providers import CheckoutRequest, HttpFn, Order, Provider, provider_class
+from .report import Report, build_report
 from .store import Entry, Store
 
 
@@ -557,6 +558,12 @@ class Ficha:
             if pack is not None and pack.plan is not None:
                 conn.execute("UPDATE users SET plan = ? WHERE id = ?", (pack.plan, order.user))
         return WebhookResult("credited", order.id, order.user, order.credits)
+
+    # Reports
+
+    def report(self, since: float | None = None, until: float | None = None) -> Report:
+        """Revenue, credits and model cost between two Unix times (default: all time)."""
+        return build_report(self, since, until)
 
     def order(self, order_id: str) -> Order | None:
         """Look up one order by its id."""
