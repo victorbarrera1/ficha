@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 
 - Credit ledger in SQLite with grants, charges, history and idempotency keys.
@@ -20,3 +22,6 @@ All notable changes to this project are documented here. The format follows
 - `ficha` command: `demo`, `init`, `balance`, `grant`, `charge`, `history`, `plan`, `price`,
   `packs`, `buy`, `report` and `serve`.
 - Examples for FastAPI, Flask and plain Python.
+
+[Unreleased]: https://github.com/victorbarrera1/ficha/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/victorbarrera1/ficha/releases/tag/v0.1.0
