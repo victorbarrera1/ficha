@@ -103,8 +103,11 @@ class Provider(ABC):
         *,
         http: HttpFn | None = None,
         clock: Callable[[], float] = time.time,
+        live: bool = False,
     ) -> None:
         self.settings = dict(settings or {})
+        #: True when ficha runs in ``mode = "live"`` and real money moves.
+        self.live = live
         self.http = http or urllib_http
         self.clock = clock
 
