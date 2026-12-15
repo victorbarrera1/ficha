@@ -21,3 +21,7 @@ class NotEnoughCredits(FichaError):
         super().__init__(
             f"user {user!r} needs {needed} credits but has {available} available"
         )
+
+
+class HoldClosed(FichaError):
+    """The hold was already settled or released."""
