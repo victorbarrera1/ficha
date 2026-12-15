@@ -128,7 +128,7 @@ webhooks for you and, in test mode, shows a small store at `http://localhost:800
 $ ficha report --days 30
 Revenue:             149700 CLP
 Credits sold:        300,000
-Credits spent:       212,450
+Credits spent:       212,460
 Model cost:          70.82 USD
 Revenue in USD:      157.19 USD
 Margin:              86.37 USD
