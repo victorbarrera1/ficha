@@ -1,0 +1,152 @@
+"""SQLite storage for balances and credit history.
+
+Everything lives in one file. Each change runs inside ``BEGIN IMMEDIATE`` so
+two processes (or threads) can never spend the same credit twice.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterator
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    plan TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    delta INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    feature TEXT,
+    ref TEXT,
+    idem_key TEXT UNIQUE,
+    cost_usd TEXT,
+    note TEXT,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS entries_user ON entries (user_id, id);
+"""
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One line of a user's credit history."""
+
+    id: int
+    user: str
+    delta: int
+    kind: str
+    feature: str | None
+    ref: str | None
+    note: str | None
+    created_at: float
+
+
+class Store:
+    """A thin, thread-safe wrapper around one SQLite connection."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            self.path, isolation_level=None, check_same_thread=False, timeout=30
+        )
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 30000")
+        if self.path != ":memory:":
+            self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.executescript(SCHEMA)
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        """Run a block as one atomic write transaction."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+
+    def read(self) -> sqlite3.Connection:
+        return self._conn
+
+    # Helpers that must be called inside ``tx()``.
+
+    @staticmethod
+    def ensure_user(conn: sqlite3.Connection, user: str, plan: str, now: float) -> str:
+        row = conn.execute("SELECT plan FROM users WHERE id = ?", (user,)).fetchone()
+        if row is not None:
+            return row["plan"]
+        conn.execute(
+            "INSERT INTO users (id, plan, created_at) VALUES (?, ?, ?)", (user, plan, now)
+        )
+        return plan
+
+    @staticmethod
+    def ledger_balance(conn: sqlite3.Connection, user: str) -> int:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(delta), 0) AS total FROM entries WHERE user_id = ?",
+            (user,),
+        ).fetchone()
+        return int(row["total"])
+
+    @classmethod
+    def available(cls, conn: sqlite3.Connection, user: str) -> int:
+        return cls.ledger_balance(conn, user)
+
+    @staticmethod
+    def add_entry(
+        conn: sqlite3.Connection,
+        *,
+        user: str,
+        delta: int,
+        kind: str,
+        now: float,
+        feature: str | None = None,
+        ref: str | None = None,
+        key: str | None = None,
+        cost_usd: str | None = None,
+        note: str | None = None,
+    ) -> bool:
+        """Insert an entry. Returns False if ``key`` was already used."""
+        if key is not None:
+            seen = conn.execute(
+                "SELECT 1 FROM entries WHERE idem_key = ?", (key,)
+            ).fetchone()
+            if seen is not None:
+                return False
+        conn.execute(
+            "INSERT INTO entries (user_id, delta, kind, feature, ref, idem_key, "
+            "cost_usd, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (user, delta, kind, feature, ref, key, cost_usd, note, now),
+        )
+        return True
+
+    @staticmethod
+    def to_entry(row: sqlite3.Row) -> Entry:
+        return Entry(
+            id=row["id"],
+            user=row["user_id"],
+            delta=row["delta"],
+            kind=row["kind"],
+            feature=row["feature"],
+            ref=row["ref"],
+            note=row["note"],
+            created_at=row["created_at"],
+        )
