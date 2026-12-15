@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS usage (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS usage_lookup ON usage (user_id, feature, created_at);
+CREATE TABLE IF NOT EXISTS allowances (
+    user_id TEXT NOT NULL,
+    period TEXT NOT NULL,
+    credits INTEGER NOT NULL,
+    PRIMARY KEY (user_id, period)
+);
 """
 
 

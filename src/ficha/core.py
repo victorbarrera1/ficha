@@ -84,6 +84,7 @@ class Ficha:
         with self.store.tx() as conn:
             self.store.ensure_user(conn, user, self.config.default_plan, now)
             conn.execute("UPDATE users SET plan = ? WHERE id = ?", (plan, user))
+            self._apply_allowance(conn, user, plan, now)
 
     def plan_of(self, user: str) -> str:
         """The name of the user's plan."""
@@ -108,7 +109,35 @@ class Ficha:
     def _prepare(self, conn: sqlite3.Connection, user: str, now: float) -> str:
         plan = self.store.ensure_user(conn, user, self.config.default_plan, now)
         self.store.expire_holds(conn, user, now)
+        self._apply_allowance(conn, user, plan, now)
         return plan
+
+    def _apply_allowance(
+        self, conn: sqlite3.Connection, user: str, plan_name: str, now: float
+    ) -> None:
+        """Top the user up to their plan's free credits once per calendar month."""
+        monthly = self.config.plan(plan_name).free_credits_monthly
+        if not monthly:
+            return
+        period = time.strftime("%Y-%m", time.gmtime(now))
+        if conn.execute(
+            "SELECT 1 FROM allowances WHERE user_id = ? AND period = ?", (user, period)
+        ).fetchone():
+            return
+        top_up = max(0, monthly - self.store.ledger_balance(conn, user))
+        conn.execute(
+            "INSERT INTO allowances (user_id, period, credits) VALUES (?, ?, ?)",
+            (user, period, top_up),
+        )
+        if top_up:
+            self.store.add_entry(
+                conn,
+                user=user,
+                delta=top_up,
+                kind="allowance",
+                now=now,
+                note=f"free credits for {period} ({plan_name})",
+            )
 
     @staticmethod
     def _used(
