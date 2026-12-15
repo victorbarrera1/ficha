@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
+### Fixed
+
+- The Flask example answers 402 when a user is out of credits instead of failing with a 500.
+- The FastAPI and Flask examples install ficha from GitHub, since it is not on PyPI, and say
+  to run `ficha init` first.
+- The README says that Python 3.10 also installs `tomli` to read TOML.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added
@@ -23,5 +32,6 @@ All notable changes to this project are documented here. The format follows
   `packs`, `buy`, `report` and `serve`.
 - Examples for FastAPI, Flask and plain Python.
 
-[Unreleased]: https://github.com/victorbarrera1/ficha/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/victorbarrera1/ficha/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/victorbarrera1/ficha/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/victorbarrera1/ficha/releases/tag/v0.1.0

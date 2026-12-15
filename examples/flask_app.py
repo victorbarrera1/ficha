@@ -1,6 +1,7 @@
 """ficha inside a Flask app.
 
-    pip install ficha flask
+    pip install git+https://github.com/victorbarrera1/ficha flask
+    ficha init                     # writes the ficha.toml this app reads
     flask --app examples/flask_app.py run
 """
 
@@ -18,7 +19,7 @@ def summarize():
     try:
         billing.charge(user, 20, feature="summary")  # a flat price per summary
     except NotEnoughCredits:
-        abort(402)
+        return {"error": "out of credits"}, 402  # Flask's abort() has no 402
     return {"summary": "...", "credits_left": billing.balance(user)}
 
 
