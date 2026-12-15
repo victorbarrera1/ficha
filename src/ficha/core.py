@@ -6,6 +6,7 @@ import os
 import sqlite3
 import time
 import uuid
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable, Mapping
 
@@ -16,10 +17,39 @@ from .errors import (
     NotEnoughCredits,
     RateLimited,
     RequestTooLarge,
+    UnknownPack,
 )
 from .holds import Hold
 from .pricing import Price, price_tokens, rough_tokens
+from .providers import CheckoutRequest, HttpFn, Order, Provider, provider_class
 from .store import Entry, Store
+
+
+@dataclass(frozen=True)
+class Checkout:
+    """A payment page opened for a user. Send them to ``url``."""
+
+    order_id: str
+    url: str
+    provider: str
+    pack: str
+    credits: int
+    amount: Decimal
+    currency: str
+
+
+@dataclass(frozen=True)
+class WebhookResult:
+    """What ficha did with a webhook.
+
+    ``outcome`` is one of ``credited``, ``duplicate``, ``pending``, ``failed``,
+    ``mismatch``, ``unknown_order`` or ``ignored``.
+    """
+
+    outcome: str
+    order_id: str | None = None
+    user: str | None = None
+    credits: int = 0
 
 
 def _check_user(user: str) -> str:
@@ -58,10 +88,13 @@ class Ficha:
         config: str | os.PathLike[str] | Mapping[str, Any] | Config | None = None,
         *,
         clock: Callable[[], float] = time.time,
+        http: HttpFn | None = None,
     ) -> None:
         self.config = load_config(config)
         self.store = Store(db)
         self.clock = clock
+        self._http = http
+        self._providers: dict[str, Provider] = {}
 
     def close(self) -> None:
         self.store.close()
@@ -371,3 +404,195 @@ class Ficha:
             ).rowcount
             if not updated:
                 raise HoldClosed(f"hold {hold.id} is already closed")
+
+    # Payments
+
+    def provider(self, name: str | None = None) -> Provider:
+        """The payment provider called ``name`` (or the default one), ready to use."""
+        name = name or self.config.default_provider or "fake"
+        if name not in self._providers:
+            cls = provider_class(name)
+            if cls.test_only and self.config.live:
+                raise ConfigError(
+                    f"provider {name!r} is for testing only and mode is 'live'"
+                )
+            self._providers[name] = cls(
+                self.config.providers.get(name, {}), http=self._http, clock=self.clock
+            )
+        return self._providers[name]
+
+    def checkout(
+        self,
+        user: str,
+        pack: str,
+        *,
+        provider: str | None = None,
+        currency: str | None = None,
+        email: str | None = None,
+        success_url: str | None = None,
+        cancel_url: str | None = None,
+    ) -> Checkout:
+        """Open a payment page for a credit pack and return where to send the user.
+
+        Credits are only given later, when the provider's webhook confirms the
+        payment through :meth:`handle_webhook`.
+        """
+        _check_user(user)
+        try:
+            chosen = self.config.packs[pack]
+        except KeyError:
+            known = ", ".join(sorted(self.config.packs)) or "none"
+            raise UnknownPack(f"no pack named {pack!r} (configured: {known})") from None
+        gateway = self.provider(provider)
+        currency = (currency or self.config.default_currency).upper()
+        amount = chosen.price_in(currency)
+        now = self.clock()
+        order = Order(
+            id=uuid.uuid4().hex,
+            user=user,
+            pack=chosen.name,
+            credits=chosen.credits,
+            amount=amount,
+            currency=currency,
+            provider=gateway.name,
+            status="created",
+            provider_ref=None,
+            created_at=now,
+            paid_at=None,
+        )
+        with self.store.tx() as conn:
+            self.store.ensure_user(conn, user, self.config.default_plan, now)
+            conn.execute(
+                "INSERT INTO orders (id, user_id, pack, credits, amount, currency, provider, "
+                "status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (order.id, user, order.pack, order.credits, str(amount), currency,
+                 order.provider, order.status, now),
+            )
+        base = self.config.public_url
+        request = CheckoutRequest(
+            order=order,
+            title=chosen.label or f"{chosen.credits} credits",
+            success_url=success_url or f"{base}/return?order={order.id}",
+            cancel_url=cancel_url or f"{base}/return?order={order.id}&cancelled=1",
+            notify_url=f"{base}/webhooks/{gateway.name}",
+            public_url=base,
+            email=email,
+        )
+        try:
+            session = gateway.create_checkout(request)
+        except Exception:
+            self._set_order_status(order.id, "error")
+            raise
+        with self.store.tx() as conn:
+            conn.execute(
+                "UPDATE orders SET status = 'pending', provider_ref = ? WHERE id = ?",
+                (session.ref, order.id),
+            )
+        return Checkout(
+            order_id=order.id,
+            url=session.url,
+            provider=gateway.name,
+            pack=order.pack,
+            credits=order.credits,
+            amount=amount,
+            currency=currency,
+        )
+
+    def handle_webhook(
+        self,
+        provider: str,
+        *,
+        headers: Mapping[str, str],
+        body: bytes,
+        query: Mapping[str, str] | None = None,
+    ) -> WebhookResult:
+        """Check a payment webhook and give the credits, exactly once.
+
+        Providers retry webhooks, so the same payment can arrive many times;
+        only the first one gives credits. A payment whose amount or currency
+        does not match the order gives nothing. Raises
+        :class:`~ficha.errors.InvalidSignature` for a forged webhook.
+        """
+        gateway = self.provider(provider)
+        update = gateway.parse_webhook(headers, body, query or {})
+        if update is None or update.order_id is None:
+            return WebhookResult("ignored")
+        order = self.order(update.order_id)
+        if order is None or order.provider != gateway.name:
+            return WebhookResult("unknown_order", update.order_id)
+        if update.status == "pending":
+            return WebhookResult("pending", order.id, order.user)
+        if update.status == "failed":
+            self._set_order_status(order.id, "failed", only_if_unpaid=True)
+            return WebhookResult("failed", order.id, order.user)
+        if (update.amount is not None and update.amount != order.amount) or (
+            update.currency is not None and update.currency.upper() != order.currency
+        ):
+            self._set_order_status(order.id, "mismatch", only_if_unpaid=True)
+            return WebhookResult("mismatch", order.id, order.user)
+        now = self.clock()
+        pack = self.config.packs.get(order.pack)
+        with self.store.tx() as conn:
+            row = conn.execute("SELECT status FROM orders WHERE id = ?", (order.id,)).fetchone()
+            if row["status"] == "paid":
+                return WebhookResult("duplicate", order.id, order.user)
+            conn.execute(
+                "UPDATE orders SET status = 'paid', paid_at = ?, "
+                "provider_ref = COALESCE(?, provider_ref) WHERE id = ?",
+                (now, update.ref, order.id),
+            )
+            self.store.add_entry(
+                conn,
+                user=order.user,
+                delta=order.credits,
+                kind="purchase",
+                now=now,
+                ref=order.id,
+                key=f"order:{order.id}",
+                note=f"{order.pack} ({order.amount} {order.currency} via {order.provider})",
+            )
+            if pack is not None and pack.plan is not None:
+                conn.execute("UPDATE users SET plan = ? WHERE id = ?", (pack.plan, order.user))
+        return WebhookResult("credited", order.id, order.user, order.credits)
+
+    def order(self, order_id: str) -> Order | None:
+        """Look up one order by its id."""
+        row = self.store.read().execute(
+            "SELECT * FROM orders WHERE id = ?", (order_id,)
+        ).fetchone()
+        return None if row is None else self._to_order(row)
+
+    def orders(self, user: str) -> list[Order]:
+        """A user's orders, newest first."""
+        rows = self.store.read().execute(
+            "SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC", (user,)
+        ).fetchall()
+        return [self._to_order(row) for row in rows]
+
+    def _set_order_status(
+        self, order_id: str, status: str, *, only_if_unpaid: bool = False
+    ) -> None:
+        with self.store.tx() as conn:
+            if only_if_unpaid:
+                conn.execute(
+                    "UPDATE orders SET status = ? WHERE id = ? AND status != 'paid'",
+                    (status, order_id),
+                )
+            else:
+                conn.execute("UPDATE orders SET status = ? WHERE id = ?", (status, order_id))
+
+    @staticmethod
+    def _to_order(row: sqlite3.Row) -> Order:
+        return Order(
+            id=row["id"],
+            user=row["user_id"],
+            pack=row["pack"],
+            credits=row["credits"],
+            amount=Decimal(row["amount"]),
+            currency=row["currency"],
+            provider=row["provider"],
+            status=row["status"],
+            provider_ref=row["provider_ref"],
+            created_at=row["created_at"],
+            paid_at=row["paid_at"],
+        )
