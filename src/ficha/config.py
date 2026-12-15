@@ -1,4 +1,4 @@
-"""Configuration: model prices, plans and request limits.
+"""Configuration: model prices, plans, limits, credit packs and payment providers.
 
 A configuration can come from a TOML file (Python 3.11+, or 3.10 with
 ``tomli`` installed), a JSON file or a plain ``dict``.
@@ -16,6 +16,27 @@ from typing import Any, Mapping
 from .errors import ConfigError
 
 WINDOWS = {"per_minute": 60, "per_hour": 3600, "per_day": 86400}
+
+
+@dataclass(frozen=True)
+class Pack:
+    """A credit pack that users can buy once."""
+
+    name: str
+    credits: int
+    prices: Mapping[str, Decimal]
+    label: str = ""
+    plan: str | None = None
+
+    def price_in(self, currency: str) -> Decimal:
+        """The pack's price in ``currency``, as written in the configuration."""
+        try:
+            return self.prices[currency.upper()]
+        except KeyError:
+            known = ", ".join(sorted(self.prices)) or "none"
+            raise ConfigError(
+                f"pack {self.name!r} has no price in {currency.upper()} (has: {known})"
+            ) from None
 
 
 @dataclass(frozen=True)
@@ -58,6 +79,10 @@ class Config:
     markup: Decimal = Decimal(1)
     models: Mapping[str, ModelPrice] = field(default_factory=dict)
     plans: Mapping[str, Plan] = field(default_factory=dict)
+    packs: Mapping[str, Pack] = field(default_factory=dict)
+    providers: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    default_provider: str | None = None
+    public_url: str = "http://localhost:8000"
 
     @property
     def live(self) -> bool:
@@ -92,6 +117,30 @@ def _table(value: Any, where: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ConfigError(f"{where} must be a table")
     return value
+
+
+def _parse_pack(name: str, raw: Mapping[str, Any]) -> Pack:
+    where = f"packs.{name}"
+    credits = _int(raw.get("credits"), f"{where}.credits", minimum=1)
+    prices_raw = _table(raw.get("price"), f"{where}.price")
+    if not prices_raw:
+        raise ConfigError(f"{where}.price needs at least one currency, e.g. USD = 5")
+    prices = {}
+    for currency, amount in prices_raw.items():
+        value = _decimal(amount, f"{where}.price.{currency}")
+        if value <= 0:
+            raise ConfigError(f"{where}.price.{currency} must be greater than zero")
+        prices[currency.upper()] = value
+    plan = raw.get("plan")
+    if plan is not None and not isinstance(plan, str):
+        raise ConfigError(f"{where}.plan must be a plan name")
+    return Pack(
+        name=name,
+        credits=credits,
+        prices=prices,
+        label=str(raw.get("label", "")),
+        plan=plan,
+    )
 
 
 def _parse_plan(name: str, raw: Mapping[str, Any]) -> Plan:
@@ -146,7 +195,15 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
     if mode not in ("test", "live"):
         raise ConfigError("mode must be 'test' or 'live'")
     pricing = _table(raw.get("pricing"), "pricing")
-    return Config(
+    server = _table(raw.get("server"), "server")
+    providers = {
+        name: dict(_table(value, f"providers.{name}"))
+        for name, value in _table(raw.get("providers"), "providers").items()
+    }
+    default_provider = raw.get("default_provider")
+    if default_provider is None and len(providers) == 1:
+        default_provider = next(iter(providers))
+    config = Config(
         mode=mode,
         default_currency=str(raw.get("default_currency", "USD")).upper(),
         default_plan=str(raw.get("default_plan", "free")),
@@ -162,7 +219,18 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
             name: _parse_plan(name, _table(value, f"plans.{name}"))
             for name, value in _table(raw.get("plans"), "plans").items()
         },
+        packs={
+            name: _parse_pack(name, _table(value, f"packs.{name}"))
+            for name, value in _table(raw.get("packs"), "packs").items()
+        },
+        providers=providers,
+        default_provider=None if default_provider is None else str(default_provider),
+        public_url=str(server.get("public_url", "http://localhost:8000")).rstrip("/"),
     )
+    for pack in config.packs.values():
+        if pack.plan is not None and pack.plan not in config.plans:
+            raise ConfigError(f"packs.{pack.name}.plan: no plan named {pack.plan!r}")
+    return config
 
 
 def _read_toml(path: Path) -> Mapping[str, Any]:

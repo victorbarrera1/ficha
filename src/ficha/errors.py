@@ -59,3 +59,19 @@ class HoldClosed(FichaError):
 
 class UnknownModel(FichaError):
     """No price is configured for that model."""
+
+
+class UnknownPack(FichaError):
+    """No credit pack with that name is configured."""
+
+
+class UnknownProvider(FichaError):
+    """No payment provider with that name is available."""
+
+
+class InvalidSignature(FichaError):
+    """A webhook did not carry a valid signature."""
+
+
+class ProviderError(FichaError):
+    """A payment provider answered with an error."""
