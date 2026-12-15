@@ -1,4 +1,4 @@
-"""SQLite storage for balances, credit history, holds and usage.
+"""SQLite storage for balances, credit history, holds, usage and orders.
 
 Everything lives in one file. Each change runs inside ``BEGIN IMMEDIATE`` so
 two processes (or threads) can never spend the same credit twice.
@@ -50,6 +50,20 @@ CREATE TABLE IF NOT EXISTS usage (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS usage_lookup ON usage (user_id, feature, created_at);
+CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    pack TEXT NOT NULL,
+    credits INTEGER NOT NULL,
+    amount TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL,
+    provider_ref TEXT,
+    created_at REAL NOT NULL,
+    paid_at REAL
+);
+CREATE INDEX IF NOT EXISTS orders_user ON orders (user_id, created_at);
 CREATE TABLE IF NOT EXISTS allowances (
     user_id TEXT NOT NULL,
     period TEXT NOT NULL,
