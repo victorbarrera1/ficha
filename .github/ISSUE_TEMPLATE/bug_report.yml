@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest code or commands that show it. Remove keys and secrets.
+      render: python
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: ficha, Python and operating system.
+      placeholder: ficha 0.1.0, Python 3.12, Ubuntu 24.04
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Payment provider
+      options: [none, fake, mercadopago, flow, stripe, my own]
