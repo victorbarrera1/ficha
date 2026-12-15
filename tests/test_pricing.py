@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from decimal import Decimal
 
 import pytest
@@ -87,7 +86,6 @@ def test_config_from_json_file(tmp_path):
     assert load_config(path).models["small"].output == Decimal("0.6")
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="tomllib needs Python 3.11")
 def test_config_from_toml_file(tmp_path):
     path = tmp_path / "ficha.toml"
     path.write_text(
